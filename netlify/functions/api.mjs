@@ -26,7 +26,7 @@ async function callLLM({ system, user, maxTokens = 400, timeoutMs = 9000 }) {
   try {
     let res, data, text;
     if (p === "anthropic") {
-      res = await fetch("https://api.anthropic.com/v1/messages", {
+      res = await fetch(`${(process.env.ANTHROPIC_BASE_URL || "https://api.anthropic.com").replace(/\/$/, "")}/v1/messages`, {
         method: "POST",
         signal: ctrl.signal,
         headers: {
@@ -45,7 +45,7 @@ async function callLLM({ system, user, maxTokens = 400, timeoutMs = 9000 }) {
       if (!res.ok) throw Object.assign(new Error(data?.error?.message || `AI error ${res.status}`), { code: "upstream", status: res.status });
       text = (data.content || []).map((c) => c.text || "").join("");
     } else {
-      res = await fetch("https://api.openai.com/v1/chat/completions", {
+      res = await fetch(`${(process.env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "")}/chat/completions`, {
         method: "POST",
         signal: ctrl.signal,
         headers: { "content-type": "application/json", authorization: `Bearer ${OPENAI_KEY()}` },
