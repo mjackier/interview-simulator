@@ -18,7 +18,20 @@ const json = (body, status = 200) =>
 
 const clip = (s, n = 3000) => String(s ?? "").slice(0, n);
 
-async function callLLM({ system, user, maxTokens = 400, timeoutMs = 9000 }) {
+const JSON_RULE = "\nOutput valid JSON only. Inside string values never use the double-quote character; use single quotes (e.g. 'um') instead.";
+
+async function callLLM(opts) {
+  try {
+    return await callLLMOnce(opts);
+  } catch (e) {
+    if (e.code !== "bad_output" && !(e instanceof SyntaxError)) throw e;
+    // one retry with a stricter reminder
+    return await callLLMOnce({ ...opts, user: opts.user + "\n\nIMPORTANT: your previous reply was not valid JSON. Reply with valid JSON only, and use single quotes inside strings." });
+  }
+}
+
+async function callLLMOnce({ system, user, maxTokens = 400, timeoutMs = 9000 }) {
+  system = system + JSON_RULE;
   const p = provider();
   if (!p) throw Object.assign(new Error("No AI key configured"), { code: "no_key" });
   const ctrl = new AbortController();
@@ -76,7 +89,11 @@ function parseJSON(text) {
   const s = text.indexOf("{");
   const e = text.lastIndexOf("}");
   if (s < 0 || e < s) throw Object.assign(new Error("AI returned an unreadable reply"), { code: "bad_output" });
-  return JSON.parse(text.slice(s, e + 1));
+  try {
+    return JSON.parse(text.slice(s, e + 1));
+  } catch {
+    throw Object.assign(new Error("AI returned malformed JSON"), { code: "bad_output" });
+  }
 }
 
 // ---------- prompts ----------
@@ -196,7 +213,7 @@ Reply with ONLY this JSON:
  "top3": [{"title": "<short imperative fix, max 8 words>", "detail": "<why — cite the specific answers or metrics>", "try": "<a concrete drill or phrasing to practice next time>"} x3, most important first],
  "strengths": ["<2 specific things that went well>"]}
 The top 3 can mix content issues (structure, specificity, results, ownership) and delivery issues (filler words, long pauses, rambling, pace) — pick whatever will improve this person most.`;
-  const user = `PER-ANSWER RESULTS:\n${items}\n\nTOTALS: ${t.words ?? "?"} words spoken, ${t.fillerTotal ?? 0} filler words (${t.fillerPer100 ?? 0} per 100 words; most common: ${clip(t.topFillers, 120) || "none"}), ${t.longPauses ?? 0} long pauses, ${t.ramblingCount ?? 0} rambling answers, average pace ${t.avgWpm ?? "?"} wpm.`;
+  const user = `PER-ANSWER RESULTS:\n${items}\n\nTOTALS: ${t.words ?? "?"} words spoken, ${t.fillerTotal ?? 0} filler words (${t.fillerPer100 ?? 0} per 100 words; most common: ${clip(t.topFillers, 120).replace(/"/g, "'") || "none"}), ${t.longPauses ?? 0} long pauses, ${t.ramblingCount ?? 0} rambling answers, average pace ${t.avgWpm ?? "?"} wpm.`;
   const r = await callLLM({ system, user, maxTokens: 700, timeoutMs: 15000 });
   const top3 = (Array.isArray(r.top3) ? r.top3 : []).slice(0, 3).map((x) => ({
     title: clip(x?.title, 120), detail: clip(x?.detail, 500), try: clip(x?.try, 400),
