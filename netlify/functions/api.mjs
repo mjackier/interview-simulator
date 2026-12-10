@@ -148,7 +148,7 @@ async function handleTurn(b) {
     instr = `The candidate just finished an answer. Choose one option:\n- ${opts.join("\n- ")}\nIf the answer was strong and complete, prefer moving on.`;
   }
   const user = `INTERVIEW SO FAR:\n${transcriptText(b.turns) || "(nothing yet)"}\n\nYOUR TASK: ${instr}`;
-  const out = await callLLM({ system: interviewerSystem(s, name), user, maxTokens: 250 });
+  const out = await callLLM({ system: interviewerSystem(s, name), user, maxTokens: 400 });
   const allowed = new Set(
     b.phase === "opening" ? ["next"] : b.phase === "closing" ? ["close"] :
     [b.allowFollowup && "followup", b.canNext && "next", !b.allowFollowup && !b.canNext && "close"].filter(Boolean)
@@ -183,7 +183,7 @@ Reply with ONLY this JSON:
 ANSWER TRANSCRIPT: ${clip(b.answer, 6000) || "(empty)"}
 
 DELIVERY METRICS: ${m.words ?? "?"} words, ${m.durationSec ?? "?"}s long, ${m.wpm ?? "?"} words/min, ${m.fillerTotal ?? 0} filler words, ${m.longPauses ?? 0} long pauses.`;
-  const g = await callLLM({ system, user, maxTokens: 500, timeoutMs: 15000 });
+  const g = await callLLM({ system, user, maxTokens: 1000, timeoutMs: 18000 });
   const arr = (x) => (Array.isArray(x) ? x.map((v) => clip(v, 300)).filter(Boolean).slice(0, 3) : []);
   return {
     score: Math.min(5, Math.max(1, Math.round(Number(g.score) || 3))),
@@ -210,11 +210,11 @@ ${contextBlock(s)}
 Reply with ONLY this JSON:
 {"overall": <integer 0-100 overall interview performance>,
  "headline": "<one sentence overall verdict>",
- "top3": [{"title": "<short imperative fix, max 8 words>", "detail": "<why — cite the specific answers or metrics>", "try": "<a concrete drill or phrasing to practice next time>"} x3, most important first],
+ "top3": [{"title": "<short imperative fix, max 8 words>", "detail": "<why, citing specific answers or metrics; max 2 sentences>", "try": "<one concrete drill or phrasing to practice; max 2 sentences>"} x3, most important first],
  "strengths": ["<2 specific things that went well>"]}
 The top 3 can mix content issues (structure, specificity, results, ownership) and delivery issues (filler words, long pauses, rambling, pace) — pick whatever will improve this person most.`;
   const user = `PER-ANSWER RESULTS:\n${items}\n\nTOTALS: ${t.words ?? "?"} words spoken, ${t.fillerTotal ?? 0} filler words (${t.fillerPer100 ?? 0} per 100 words; most common: ${clip(t.topFillers, 120).replace(/"/g, "'") || "none"}), ${t.longPauses ?? 0} long pauses, ${t.ramblingCount ?? 0} rambling answers, average pace ${t.avgWpm ?? "?"} wpm.`;
-  const r = await callLLM({ system, user, maxTokens: 700, timeoutMs: 15000 });
+  const r = await callLLM({ system, user, maxTokens: 1600, timeoutMs: 20000 });
   const top3 = (Array.isArray(r.top3) ? r.top3 : []).slice(0, 3).map((x) => ({
     title: clip(x?.title, 120), detail: clip(x?.detail, 500), try: clip(x?.try, 400),
   })).filter((x) => x.title);
