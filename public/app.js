@@ -220,13 +220,27 @@
     supported: "speechSynthesis" in window,
     muted: store.get("ais.muted", false),
     voice: null,
+    gender: "f",
     token: 0,
-    pickVoice() {
+    // Best-sounding voices first. Lists cover Chrome/Edge on Windows & Mac, Safari, Android.
+    MALE: [/Microsoft (Andrew|Guy|Christopher|Eric|Brian|Davis|Roger|Steffan).*(Online|Natural)/i, /Google UK English Male/i, /Microsoft (David|Mark|George|Ryan)/i, /\b(Daniel|Alex|Aaron|Fred|Tom|Arthur|Rishi|Oliver|Evan|Nathan|Reed|Rocko|Eddy)\b/i, /\bmale\b/i],
+    FEMALE: [/Microsoft (Aria|Jenny|Ava|Emma|Michelle|Ana|Sonia|Libby).*(Online|Natural)/i, /Google US English/i, /Google UK English Female/i, /Samantha/i, /Microsoft (Zira|Hazel|Susan|Heera)/i, /\b(Karen|Victoria|Moira|Tessa|Fiona|Allison|Ava|Susan|Serena|Kate|Flo|Shelley|Sandy)\b/i, /\bfemale\b/i],
+    english() { return this.supported ? speechSynthesis.getVoices().filter((v) => /^en(-|_|$)/i.test(v.lang)) : []; },
+    findVoice(gender) {
+      const vs = this.english();
+      const list = gender === "m" ? this.MALE : this.FEMALE;
+      const other = gender === "m" ? this.FEMALE : this.MALE;
+      for (const p of list) {
+        const v = vs.find((x) => p.test(x.name) && !(gender === "m" && /female/i.test(x.name)) && !other.slice(0, 2).some((o) => o.test(x.name)));
+        if (v) return v;
+      }
+      return null;
+    },
+    hasGender(gender) { return !!this.findVoice(gender); },
+    pickVoice(gender = this.gender) {
       if (!this.supported) return;
-      const vs = speechSynthesis.getVoices().filter((v) => /^en(-|_|$)/i.test(v.lang));
-      const prefer = [/Google US English/i, /Samantha/i, /Microsoft (Aria|Jenny|Guy).*Online/i, /Natural/i, /Daniel/i, /Karen/i, /Alex/i];
-      for (const p of prefer) { const v = vs.find((x) => p.test(x.name)); if (v) return (this.voice = v); }
-      this.voice = vs.find((v) => /en-US/i.test(v.lang)) || vs[0] || null;
+      this.gender = gender;
+      this.voice = this.findVoice(gender) || this.english().find((v) => /en-US/i.test(v.lang)) || this.english()[0] || null;
     },
     unlock() { // iOS needs speech to start from a user gesture once
       if (!this.supported) return;
@@ -243,7 +257,7 @@
         if (my !== this.token || this.muted) return;
         await new Promise((res) => {
           const u = new SpeechSynthesisUtterance(c.trim());
-          if (this.voice) u.voice = this.voice;
+          if (this.voice) try { u.voice = this.voice; } catch {}
           u.rate = 1; u.pitch = 1;
           const guard = setTimeout(res, 1500 + wordsOf(c).length * 600); // Chrome sometimes never fires onend
           u.onend = u.onerror = () => { clearTimeout(guard); res(); };
@@ -252,7 +266,7 @@
       }
     },
   };
-  if (TTS.supported) { TTS.pickVoice(); speechSynthesis.onvoiceschanged = () => TTS.pickVoice(); }
+  if (TTS.supported) { TTS.pickVoice(); speechSynthesis.onvoiceschanged = () => TTS.pickVoice(TTS.gender); }
 
   // ---------------------------------------------------------------- Speech recognition
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -260,11 +274,29 @@
     supported: !!SR,
     rec: null, active: false, finalText: "", interim: "",
     timing: null, onUpdate: null, onFatal: null,
+    local: false, localState: "unknown", heardSound: false,
+    // Chrome/Edge 139+ can transcribe on the device: much faster, and audio never leaves the computer.
+    async prepareLocal(installIfNeeded = false) {
+      try {
+        if (!SR || typeof SR.available !== "function" || !("processLocally" in SR.prototype)) { this.localState = "unsupported"; return false; }
+        const opts = { langs: ["en-US"], processLocally: true };
+        let st = await SR.available(opts);
+        if ((st === "downloadable" || st === "downloading") && installIfNeeded && typeof SR.install === "function") {
+          this.localState = "downloading";
+          SR.install(opts).then((ok) => { if (ok) { this.local = true; this.localState = "available"; } }).catch(() => {});
+          return false;
+        }
+        this.localState = st;
+        this.local = st === "available";
+        return this.local;
+      } catch { this.localState = "unsupported"; this.local = false; return false; }
+    },
     start(onUpdate, onFatal) {
       this.finalText = ""; this.interim = ""; this.active = true;
       this.onUpdate = onUpdate; this.onFatal = onFatal;
       const t0 = now();
       this.timing = { start: t0, firstSpeech: null, lastSpeech: null, lastEvent: null, pauses: [], end: null };
+      this.heardSound = false;
       this._spawn();
     },
     _spawn() {
@@ -275,6 +307,9 @@
       rec.continuous = !isAndroid; // Android Chrome duplicates words in continuous mode
       rec.interimResults = true;
       rec.maxAlternatives = 1;
+      const usedLocal = this.local;
+      if (usedLocal) try { rec.processLocally = true; } catch {}
+      rec.onspeechstart = () => { this.heardSound = true; };
       let sessionFinal = "";
       rec.onresult = (e) => {
         const t = now(), tm = this.timing;
@@ -294,6 +329,11 @@
       };
       rec.onerror = (e) => {
         if (e.error === "no-speech" || e.error === "aborted") return;
+        if (usedLocal && this.active) { // on-device engine failed: fall back to cloud recognition silently
+          console.warn("On-device speech failed (" + e.error + "), falling back to cloud");
+          this.local = false; this.localState = "failed";
+          return; // onend will respawn without processLocally
+        }
         const msgs = {
           "not-allowed": "Microphone access is blocked. Allow the microphone (click the lock icon in the address bar), or switch to typing.",
           "service-not-allowed": "Speech recognition isn't allowed in this browser. Try Chrome or Edge, or switch to typing.",
@@ -311,20 +351,25 @@
       try { rec.start(); } catch (err) { setTimeout(() => this.active && this._spawn(), 300); }
     },
     text(rec = this.rec) { return (this.finalText + (rec?._final || "")).replace(/\s+/g, " ").trim(); },
+    // Stop listening, then WAIT for the recognizer to deliver the last words.
+    // (Cloud recognition can lag several seconds behind your voice.)
     async stop() {
       if (!this.rec) return this.finalText.trim();
       this.active = false;
       const rec = this.rec;
       this.timing.end = now();
+      let ended = false;
       await new Promise((res) => {
-        const g = setTimeout(res, 1200);
+        const maxWait = setTimeout(res, 10000);
         const prev = rec.onend;
-        rec.onend = () => { clearTimeout(g); prev?.(); res(); };
-        try { rec.stop(); } catch { clearTimeout(g); res(); }
+        rec.onend = () => { ended = true; clearTimeout(maxWait); prev?.(); res(); };
+        try { rec.stop(); } catch { clearTimeout(maxWait); res(); }
       });
+      // If the recognizer never ended, still keep everything it already finalised.
+      let txt = ended ? this.text(null) : this.text(rec);
       // Include any trailing interim words that never finalised
-      let txt = this.text(null);
       if (this.interim && !txt.endsWith(this.interim.trim())) txt = (txt + " " + this.interim).trim();
+      if (!ended) try { rec.abort(); } catch {}
       this.rec = null; this.interim = "";
       return txt.replace(/\s+/g, " ").trim();
     },
@@ -332,7 +377,19 @@
   };
 
   // ---------------------------------------------------------------- app state
-  const INTERVIEWERS = { friendly: "Maya", neutral: "Daniel", tough: "Victoria" };
+  // Each style has a preferred interviewer; if the device has no voice of that gender,
+  // we use the other name so the name always matches the voice you hear.
+  const INTERVIEWERS = {
+    friendly: [{ name: "Maya", g: "f" }, { name: "Marcus", g: "m" }],
+    neutral: [{ name: "Daniel", g: "m" }, { name: "Dana", g: "f" }],
+    tough: [{ name: "Victoria", g: "f" }, { name: "Victor", g: "m" }],
+  };
+  function chooseInterviewer(style) {
+    const opts = INTERVIEWERS[style] || INTERVIEWERS.neutral;
+    const pick = !TTS.supported || TTS.hasGender(opts[0].g) || !TTS.hasGender(opts[1].g) ? opts[0] : opts[1];
+    TTS.pickVoice(pick.g);
+    return pick.name;
+  }
   let session = null;     // current interview
   let busy = false;       // prevents double actions
   let timerInt = null;
@@ -420,7 +477,7 @@
     heard = heard || txt;
     btn.disabled = false;
     if (fatal) { st.className = "check-status err"; st.textContent = "✕ " + fatal; }
-    else if (wordsOf(heard).length) { st.className = "check-status ok"; st.textContent = `✓ Your microphone works. I heard: “${heard}”`; }
+    else if (wordsOf(heard).length) { st.className = "check-status ok"; st.textContent = `✓ Your microphone works. I heard: “${heard}”` + (STT.local ? " (fast on-device recognition)" : STT.localState === "downloading" ? " (downloading faster on-device recognition…)" : ""); }
     else { st.className = "check-status err"; st.textContent = "✕ I didn't hear anything. Check that the right microphone is selected and not muted, then try again."; }
   }
 
@@ -432,7 +489,7 @@
     store.set("ais.settings", settings);
     TTS.unlock();
     if (API.ai === null) await API.health();
-    const name = INTERVIEWERS[settings.style] || "Daniel";
+    const name = chooseInterviewer(settings.style);
     session = {
       id: uid(), startedAt: Date.now(), settings, name,
       offline: !API.ai, turns: [], answers: [], mainAsked: 0, followups: 0, flow: 0,
@@ -584,11 +641,16 @@
     $("#btn-done").disabled = true;
     clearInterval(timerInt);
     const timing = STT.timing;
+    $("#btn-mic").classList.remove("recording"); $("#btn-mic-label").textContent = "Finishing…";
+    setStatus("thinking", "Finishing your transcript…");
+    const heard = STT.heardSound;
     const text = await STT.stop();
-    $("#btn-mic").classList.remove("recording");
     if (!wordsOf(text).length) {
       busy = false;
-      const again = await confirmDialog("No answer heard", "I didn't catch anything. Do you want to try answering again, or skip this question?", "Try again", "Skip question");
+      const again = await confirmDialog("No answer heard",
+        heard ? "Your microphone picked up sound, but the speech service didn't send back any words. Your connection may be slow. You can try again, or switch to typing with the link under the answer box."
+              : "I didn't catch anything. Check that your microphone isn't muted, then try again, or skip this question.",
+        "Try again", "Skip question");
       if (again) { $("#btn-mic").disabled = false; startListening(); } else skipQuestion(true);
       return;
     }
@@ -1014,13 +1076,15 @@
       const c = e.target.closest(".chip"); if (!c) return;
       $("#role").value = $("#role").value === c.dataset.role ? "" : c.dataset.role; syncChips();
     });
-    $("#btn-test-mic").addEventListener("click", testMic);
+    $("#btn-test-mic").addEventListener("click", () => { STT.prepareLocal(true); testMic(); });
+    $("#btn-start").addEventListener("click", () => STT.prepareLocal(true));
     $("#btn-test-voice").addEventListener("click", async () => {
       const style = $("#style").value;
       const st = $("#check-status");
       st.className = "check-status"; st.textContent = "🔊 Playing…";
       const wasMuted = TTS.muted; TTS.muted = false;
-      await TTS.speak(`Hi, I'm ${INTERVIEWERS[style]}. I'll be your interviewer today.`);
+      const who = chooseInterviewer(style);
+      await TTS.speak(`Hi, I'm ${who}. I'll be your interviewer today.`);
       TTS.muted = wasMuted;
       st.className = "check-status ok"; st.textContent = "✓ If you didn't hear anything, check your volume. Questions are also shown on screen.";
     });
@@ -1063,6 +1127,7 @@
     window.addEventListener("hashchange", route);
     window.addEventListener("beforeprint", () => $$(".qa").forEach((d) => (d.open = true)));
 
+    if (STT.supported) STT.prepareLocal(false);
     API.health().then((ok) => { if (!ok) console.info("AI not configured — offline mode will be used."); });
     route();
   }
