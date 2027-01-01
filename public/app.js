@@ -566,6 +566,7 @@
     const flow = ++s.flow;
     busy = false;
     s.current = { text, question: question || text, kind, mainIndex: s.mainAsked };
+    s.textStart = now(); // replaced once the question has been read out
     s.turns.push({ role: "interviewer", text, kind, question: question || text });
     updateProgress();
     $("#question").innerHTML = (kind === "followup" ? '<span class="tag">Follow-up</span>' : "") + esc(text);
@@ -664,6 +665,8 @@
     if (!wordsOf(text).length) { toast("Type an answer first, or skip the question."); return; }
     busy = true;
     clearInterval(timerInt);
+    session.flow++; TTS.stop(); // answered before the question was fully read out
+    $("#text-answer").value = ""; $("#btn-submit-text").disabled = true; // one answer per question
     const t = now();
     await recordAnswer(text, { start: session.textStart || t, end: t, pauses: [] }, "text");
     busy = false;
@@ -1067,6 +1070,19 @@
     };
   }
 
+  // The AI Grader test account (signed in at /grader) has no microphone, so it gets the typing box.
+  async function loadAccount() {
+    let user = null;
+    try { user = (await (await fetchT("/api/me", {}, 5000)).json()).user; } catch {}
+    if (!user?.grader) return;
+    const link = $("#account");
+    link.textContent = `${user.name} · Sign out`;
+    link.hidden = false;
+    $("#setup-form input[name=mode][value=text]").checked = true;
+    $("#mode-hint").textContent = "You're signed in as the test account, so you can type your answers instead of speaking.";
+    if (session && !session.done && !STT.active) setMode("text");
+  }
+
   // ---------------------------------------------------------------- wire up
   function init() {
     restoreSettings();
@@ -1077,7 +1093,7 @@
       $("#role").value = $("#role").value === c.dataset.role ? "" : c.dataset.role; syncChips();
     });
     $("#btn-test-mic").addEventListener("click", () => { STT.prepareLocal(true); testMic(); });
-    $("#btn-start").addEventListener("click", () => STT.prepareLocal(true));
+    $("#btn-start").addEventListener("click", () => { if (readSettings().mode === "voice") STT.prepareLocal(true); });
     $("#btn-test-voice").addEventListener("click", async () => {
       const style = $("#style").value;
       const st = $("#check-status");
@@ -1127,8 +1143,9 @@
     window.addEventListener("hashchange", route);
     window.addEventListener("beforeprint", () => $$(".qa").forEach((d) => (d.open = true)));
 
-    if (STT.supported) STT.prepareLocal(false);
+    // On-device speech is only checked when someone chooses to speak: asking on page load crashes headless Chromium.
     API.health().then((ok) => { if (!ok) console.info("AI not configured — offline mode will be used."); });
+    loadAccount();
     route();
   }
   init();

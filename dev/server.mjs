@@ -3,14 +3,16 @@
 import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
-import handler from "../netlify/functions/api.mjs";
+import api from "../netlify/functions/api.mjs";
+import grader, { config as graderConfig } from "../netlify/functions/grader.mjs";
 const root = new URL("../public/", import.meta.url).pathname;
 const types = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml" };
 http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
-  if (url.pathname.startsWith("/api/")) {
+  const isGrader = graderConfig.path.includes(url.pathname);
+  if (isGrader || url.pathname.startsWith("/api/")) {
     const body = req.method === "POST" ? await new Promise((r) => { let d = ""; req.on("data", (c) => (d += c)); req.on("end", () => r(d)); }) : undefined;
-    const r = await handler(new Request(url, { method: req.method, headers: req.headers, body }));
+    const r = await (isGrader ? grader : api)(new Request(url, { method: req.method, headers: req.headers, body }));
     res.writeHead(r.status, Object.fromEntries(r.headers)); res.end(await r.text()); return;
   }
   const p = normalize(join(root, url.pathname === "/" ? "index.html" : url.pathname));
